@@ -38,6 +38,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 ROUTES_FILE = DATA_DIR / "routes.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
+ADMIN_FILE = DATA_DIR / "admin.json"
 
 _LOCK = threading.Lock()
 _CACHE: dict[str, tuple[tuple[float, int], Any]] = {}
@@ -207,6 +208,29 @@ def save_settings(patch: dict[str, Any]) -> dict[str, Any]:
     current.update({k: v for k, v in patch.items() if k in defaults})
     write_json(SETTINGS_FILE, current)
     return current
+
+
+# --------------------------------------------------------------------------
+# Admin credentials
+# --------------------------------------------------------------------------
+def load_admin() -> dict[str, Any]:
+    """Admin credential state, or ``{}`` if it has never been initialised.
+
+    Deliberately does *not* seed itself: that job belongs to
+    :mod:`src.security`, which owns the hashing policy. Keeping the policy in
+    one place avoids a circular import (security imports store).
+    """
+    data = _read_json(ADMIN_FILE)
+    return data if isinstance(data, dict) else {}
+
+
+def save_admin(state: dict[str, Any]) -> None:
+    write_json(ADMIN_FILE, state)
+    # The file holds a password hash: keep other local users out of it.
+    try:
+        os.chmod(ADMIN_FILE, 0o600)
+    except OSError:
+        pass  # non-POSIX filesystem, or not the owner -- not worth failing over
 
 
 def reset_to_defaults() -> None:

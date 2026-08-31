@@ -40,18 +40,6 @@
     return Number(value).toFixed(digits === undefined ? 1 : digits);
   }
 
-  function resolveApiBase() {
-    var params = new URLSearchParams(window.location.search);
-    var fromQuery = params.get("api");
-    if (fromQuery) {
-      localStorage.setItem("sbo.apiBase", fromQuery);
-      return trimSlash(fromQuery);
-    }
-    var stored = localStorage.getItem("sbo.apiBase");
-    if (stored) return trimSlash(stored);
-    return trimSlash(window.API_BASE_URL || "");
-  }
-
   function getJSON(path) {
     return fetch(state.apiBase + path, { headers: { Accept: "application/json" } })
       .then(function (res) {
@@ -113,7 +101,7 @@
     var sy = function (lat) { return H - pad - ((lat - minLat) / (maxLat - minLat || 1)) * (H - 2 * pad); };
 
     var svg = ['<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Schematic map of the fleet">'];
-    svg.push('<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="#0f1728" rx="10"/>');
+    svg.push('<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="#f8fafc" rx="10"/>');
 
     state.routes.forEach(function (r) {
       var pts = r.stops.map(function (s) { return sx(s.lon) + "," + sy(s.lat); }).join(" ");
@@ -121,7 +109,7 @@
         '" stroke-width="3" opacity="0.6" stroke-linejoin="round"/>');
       r.stops.forEach(function (s) {
         svg.push('<circle cx="' + sx(s.lon) + '" cy="' + sy(s.lat) + '" r="3.5" fill="' + esc(r.color) +
-          '" stroke="#fff" stroke-width="1"><title>' + esc(s.stop_name) + "</title></circle>");
+          '" stroke="#ffffff" stroke-width="1.5"><title>' + esc(s.stop_name) + "</title></circle>");
       });
     });
 
@@ -130,7 +118,7 @@
       svg.push('<circle cx="' + cx + '" cy="' + cy + '" r="9" fill="' + esc(b.Color) + '" opacity="0.25"/>');
       svg.push('<circle cx="' + cx + '" cy="' + cy + '" r="5" fill="' + esc(b.Color) +
         '" stroke="#fff" stroke-width="2"/>');
-      svg.push('<text x="' + cx + '" y="' + (cy - 12) + '" text-anchor="middle" fill="#e6ecf7" font-size="11">' +
+      svg.push('<text x="' + cx + '" y="' + (cy - 12) + '" text-anchor="middle" fill="#101828" font-size="11" font-weight="600">' +
         esc(b.BusID) + "</text>");
     });
 
@@ -447,10 +435,76 @@
     if (interval > 0) state.timer = setInterval(refreshLive, interval);
   }
 
+  /* ------------------------------------------------------ admin gate --- */
+
+  // Clicking Admin asks for the password. The password is only ever sent to
+  // the server (see auth.js) -- checking it here would be pointless, since
+  // this file is public.
+  function wireAdminGate() {
+    var modal = el("admin-modal");
+    var form = el("admin-login-form");
+    var input = el("admin-password");
+    var errorBox = el("admin-login-error");
+    var button = el("admin-unlock");
+
+    function open() {
+      modal.hidden = false;
+      errorBox.hidden = true;
+      input.value = "";
+      input.focus();
+    }
+    function close() {
+      modal.hidden = true;
+      button.disabled = false;
+      button.textContent = "Unlock";
+    }
+
+    // Already signed in in this tab? Go straight through.
+    el("admin-button").addEventListener("click", function () {
+      if (window.SBOAuth.getToken()) {
+        window.location.href = "./admin.html";
+        return;
+      }
+      open();
+    });
+
+    el("admin-cancel").addEventListener("click", close);
+    modal.addEventListener("click", function (e) {
+      if (e.target === modal) close();
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !modal.hidden) close();
+    });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var password = input.value;
+      if (!password) {
+        errorBox.textContent = "Enter the admin password.";
+        errorBox.hidden = false;
+        return;
+      }
+      button.disabled = true;
+      button.textContent = "Checking…";
+      errorBox.hidden = true;
+
+      window.SBOAuth.login(state.apiBase, password).then(function (session) {
+        window.SBOAuth.setToken(session.token);
+        window.location.href = "./admin.html";
+      }).catch(function (err) {
+        errorBox.textContent = err.message;
+        errorBox.hidden = false;
+        button.disabled = false;
+        button.textContent = "Unlock";
+        input.select();
+      });
+    });
+  }
+
   /* ------------------------------------------------------------- boot */
 
   function boot() {
-    state.apiBase = resolveApiBase();
+    state.apiBase = window.SBOAuth.resolveApiBase();
     var input = el("api-base");
     input.value = state.apiBase;
 
@@ -490,6 +544,8 @@
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(function () { renderDemandChart(state.lastChartData); }, 150);
     });
+
+    wireAdminGate();
 
     // Populate the route filter, then load everything.
     getJSON("/api/routes").then(function (data) {

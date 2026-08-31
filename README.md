@@ -33,6 +33,11 @@ Then open:
 the box. It is deliberately weak, and the server prints a loud warning about it
 on boot — change it before exposing anything.
 
+The admin console is behind a **password**, default **`Admin123`**. Change it on
+first login under **Admin → Security** (or set `ADMIN_PASSWORD` before the first
+boot). Until you do, the server prints a warning on startup, `/api/admin/status`
+reports `using_default_password: true`, and the console shows a banner.
+
 Or with Docker:
 
 ```bash
@@ -130,7 +135,7 @@ Each arrow is one command you can run on its own.
 | `api.py` | **New.** FastAPI service — the thing Render runs. |
 | `store.py` | Reads/writes the mutable JSON state (routes, buses, settings) with atomic, cached file I/O. |
 | `admin.py` | All write operations: add/remove buses, edit routes and stop paths, change timings, rebuild. Validates everything. |
-| `security.py` | Bearer-token auth for the admin API, constant-time comparison, brute-force throttling, startup config warnings. |
+| `security.py` | Admin auth: bearer token for scripts, password login for the console, PBKDF2 hashing, signed session tokens, brute-force throttling, startup config warnings. |
 
 ### `web/` — the deployable front end
 
@@ -145,9 +150,10 @@ Plain HTML/CSS/vanilla JS. No build step, no npm install, no framework.
 Leaflet loads from a CDN; if it is blocked, the dashboard falls back to an
 inline SVG map so you still see the fleet.
 
-The admin console lives at **`/admin.html`**. It asks for the token in the page
-and holds it in `sessionStorage` — nothing secret is baked into the static
-files, so `web/` is safe to deploy publicly.
+The admin console lives at **`/admin.html`**. It asks for the admin password,
+exchanges it for a short-lived signed session token, and keeps that token in
+`sessionStorage` for the tab. Nothing secret is baked into the static files, so
+`web/` is safe to deploy publicly.
 
 ### Root — deployment
 
@@ -272,11 +278,20 @@ curl http://localhost:8000/api/state | jq '.buses[0]'
 
 ### Admin API
 
-Everything under `/api/admin/*` can change the network. It is **disabled unless
-you set `ADMIN_TOKEN`**, and every call needs `Authorization: Bearer <token>`.
+Everything under `/api/admin/*` can change the network. Every call needs
+`Authorization: Bearer <token>`, where the token is either
+
+* the static `ADMIN_TOKEN` (for scripts and `curl`), or
+* a session token from `POST /api/admin/login` (what the console uses).
+
+Admin is enabled if **either** is configured. The console password is on by
+default (`Admin123`), so switching the admin API off entirely means setting
+`ADMIN_PASSWORD=` (empty) *and* leaving `ADMIN_TOKEN` unset.
 
 | Endpoint | Purpose |
 |---|---|
+| `POST /api/admin/login` | Exchange the console password for a session token — `{"password": "..."}` |
+| `POST /api/admin/change-password` | Set a new console password — `{"current_password": "...", "new_password": "..."}` |
 | `GET /api/admin/status` | Is admin on, current network size, security warnings |
 | `GET /api/admin/network` | Full routes + stops + bus roster |
 | `POST /api/admin/buses` | Add a bus — body `{"bus_id": "R3B1", "route_id": 3}` |
@@ -296,6 +311,11 @@ you set `ADMIN_TOKEN`**, and every call needs `Authorization: Bearer <token>`.
 ```bash
 export ADMIN_TOKEN=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
 
+# Console login: password -> session token (valid 12h)
+TOKEN=$(curl -s -X POST http://localhost:8000/api/admin/login \
+  -H "Content-Type: application/json" -d '{"password":"Admin123"}' \
+  | python -c "import sys,json; print(json.load(sys.stdin)['token'])")
+
 curl -X POST http://localhost:8000/api/admin/buses \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
@@ -314,10 +334,26 @@ press **Rebuild** (or call `/api/admin/rebuild`) to regenerate the timetables.
 
 The admin API accepts writes from the internet, so it is built to fail closed:
 
-* **Off by default.** No `ADMIN_TOKEN` → every admin route returns `503`. You
-  cannot accidentally ship an open write API.
+* **Off by default.** No `ADMIN_TOKEN` **and** `ADMIN_PASSWORD=` (empty) →
+  every admin route returns `503`. You cannot accidentally ship an open write
+  API.
 * **Constant-time token comparison** (`secrets.compare_digest`), and identical
   error text for "missing" and "wrong" tokens so the response confirms nothing.
+* **The password is checked on the server.** The console is a static page that
+  anyone can read, so a client-side check would be decoration, not security.
+  `POST /api/admin/login` compares the submitted password against a salted
+  PBKDF2-HMAC-SHA256 hash (200 000 iterations, 16-byte salt) stored in
+  `data/admin.json` at mode `0600`. The plaintext is never written to disk and
+  never echoed back in a response.
+* **Sessions are stateless signed tokens.** A successful login returns
+  `<expiry>.<HMAC-SHA256>`, signed with a per-install secret and valid 12
+  hours. Any uvicorn worker can verify it without shared state; tampering with
+  either half, or an expired timestamp, is rejected. Changing the password
+  deliberately keeps the signing secret, so your other signed-in tabs stay
+  logged in.
+* **The default password announces itself.** Until you replace `Admin123`,
+  `/api/admin/status` returns `using_default_password: true`, the console shows
+  a banner, and the server prints a warning on boot.
 * **Brute-force throttling:** 10 failed attempts from one client within 5
   minutes earns a `429` for the rest of the window.
 * **Strict input validation.** Ids match `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`,
@@ -406,7 +442,8 @@ in the dashboard, which persists in `localStorage`.
 | `DATA_DIR` | `<repo>/data` | Where the CSVs live; point at a Render disk to persist changes |
 | `ALLOWED_ORIGINS` | `*` | Comma-separated CORS origins |
 | `SIM_SPEED` | `1.0` | Wall-clock multiplier for the simulation |
-| `ADMIN_TOKEN` | — | Bearer token for `/api/admin/*`. **Unset = admin API disabled** |
+| `ADMIN_TOKEN` | — | Static bearer token for `/api/admin/*` (scripts, `curl`) |
+| `ADMIN_PASSWORD` | `Admin123` | Console password. Set it yourself before the first boot to avoid the default; set it **empty** (with `ADMIN_TOKEN` unset) to disable the admin API |
 | `API_BASE_URL` | — | Vercel build only: Render URL for the dashboard |
 
 ---

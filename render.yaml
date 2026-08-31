@@ -31,8 +31,15 @@ services:
       # e.g. https://smart-bus.vercel.app,http://localhost:8000
       - key: ALLOWED_ORIGINS
         sync: false
-      # Bearer token for /api/admin/*. Generate with:
+      # Bearer token for /api/admin/* (scripts, curl). Generate with:
       #   python -c "import secrets; print(secrets.token_urlsafe(32))"
-      # Leave unset to disable the admin API entirely.
       - key: ADMIN_TOKEN
         sync: false
+      # Console password for /admin.html. Defaults to Admin123 if unset -- set
+      # your own here so the default is never live. Leave BOTH this and
+      # ADMIN_TOKEN empty to disable the admin API entirely.
+      - key: ADMIN_PASSWORD
+        sync: false
+      # NOTE: Render's filesystem is ephemeral, so on the free plan a password
+      # changed from the console is lost on the next deploy. Either set
+      # ADMIN_PASSWORD here, or attach a Disk and point DATA_DIR at it.

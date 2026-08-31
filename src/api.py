@@ -16,6 +16,8 @@ Public (read-only) endpoints
 Admin (write) endpoints -- disabled unless ADMIN_TOKEN is set, and every one
 requires ``Authorization: Bearer <token>``:
 
+    POST   /api/admin/login            (password -> session token; public)
+    POST   /api/admin/change-password  (authenticated)
     GET    /api/admin/status
     GET    /api/admin/network
     POST   /api/admin/buses
@@ -50,7 +52,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from typing import Any, Optional  # noqa: E402
 
-from fastapi import Depends, FastAPI, HTTPException, Query  # noqa: E402
+# `Request` must be imported even though it is only used as a type hint: with
+# `from __future__ import annotations` every annotation is a lazy string, so if
+# FastAPI cannot resolve the name it silently treats it as a query parameter
+# (422 "Field required") instead of injecting the request object.
+from fastapi import Depends, FastAPI, HTTPException, Query, Request  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
@@ -376,6 +382,65 @@ def get_kpis() -> dict[str, Any]:
 # --------------------------------------------------------------------------
 # Admin: status and network
 # --------------------------------------------------------------------------
+@app.post("/api/admin/login", tags=["admin"])
+def admin_login(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Exchange the console password for a short-lived session token.
+
+    The password is checked server side against a salted PBKDF2 hash. It is
+    never compared in the browser: the dashboard is a static file, so any
+    client-side check could be read straight out of "view source".
+    """
+    if not security.admin_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="Admin API is disabled. Set ADMIN_PASSWORD or ADMIN_TOKEN.",
+        )
+
+    key = security._client_key(request)
+    if security._is_locked_out(key):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed attempts. Try again in a few minutes.",
+            headers={"Retry-After": "300"},
+        )
+
+    password = payload.get("password") if isinstance(payload, dict) else None
+    if not password or not isinstance(password, str):
+        raise HTTPException(status_code=400, detail="password is required.")
+
+    if len(password) > 256:
+        raise HTTPException(status_code=400, detail="password is too long.")
+
+    if not security.verify_password(password):
+        security._note_failure(key)
+        raise HTTPException(status_code=401, detail="Incorrect password.")
+
+    security._note_success(key)
+    session = security.issue_session_token()
+    session["using_default_password"] = security.using_default_password()
+    return session
+
+
+@app.post("/api/admin/change-password", tags=["admin"])
+def admin_change_password(
+    payload: dict[str, Any],
+    _: None = Depends(security.require_admin),
+) -> dict[str, Any]:
+    """Change the console password. Body: ``{"current_password", "new_password"}``."""
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Body must be a JSON object.")
+    current = payload.get("current_password")
+    new = payload.get("new_password")
+    if not current or not new:
+        raise HTTPException(
+            status_code=400, detail="current_password and new_password are required."
+        )
+    try:
+        return security.change_password(current, new)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/admin/status", tags=["admin"])
 def admin_status(
     _: None = Depends(security.require_admin),

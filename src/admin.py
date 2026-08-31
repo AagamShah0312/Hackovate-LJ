@@ -145,6 +145,8 @@ def get_status() -> dict:
     return {
         "enabled": security.admin_enabled(),
         "warnings": security.token_quality_warnings(),
+        "using_default_password": security.using_default_password(),
+        "admin_enabled": security.admin_enabled(),  # kept for older clients
         "routes": len(config.routes()),
         "stops": sum(len(r.get("stops", [])) for r in config.routes()),
         "buses": len(config.buses()),
@@ -178,7 +180,13 @@ def _gps_window(df: pd.DataFrame) -> tuple[datetime, datetime, int]:
     end = df["Timestamp"].max().to_pydatetime()
     diffs = df.sort_values(["BusID", "Timestamp"]).groupby("BusID")["Timestamp"].diff()
     step = int(diffs.dt.total_seconds().median() // 60) if diffs.notna().any() else 5
-    return start, end, max(step, 1) if step else (start, end, 5)
+    # Written as an explicit guard rather than a conditional expression: the
+    # old one-liner parsed as `(start, end, (max(step,1) if step else (start,
+    # end, 5)))`, so a median interval of 0 minutes returned a *tuple* as the
+    # step and blew up the arithmetic in synthesize_track().
+    if not step:
+        return start, end, 5
+    return start, end, max(step, 1)
 
 
 def synthesize_track(bus_id: str, route_id: int, stops: list[dict]) -> pd.DataFrame:

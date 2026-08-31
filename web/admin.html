@@ -19,12 +19,31 @@
     <div class="topbar-controls">
       <a class="btn" href="./index.html">← Dashboard</a>
       <input id="api-base" class="api-input" type="text" placeholder="API base URL" spellcheck="false" />
-      <input id="token" class="api-input" type="password" placeholder="Admin token" autocomplete="off" />
-      <button id="connect" class="btn btn-primary" type="button">Connect</button>
+      <button id="signout" class="btn" type="button" hidden>Sign out</button>
     </div>
   </header>
 
   <div id="banner" class="banner" hidden></div>
+
+  <!-- Shown until a password has been accepted by the server. -->
+  <section id="login-panel" class="card login-card">
+    <h2>Admin sign in</h2>
+    <p class="muted">
+      Enter the admin password. It is checked on the server — never in the
+      browser — and exchanged for a short-lived session token.
+    </p>
+    <p class="modal-error" id="login-error" hidden></p>
+    <form id="login-form">
+      <label for="login-password">Password</label>
+      <input id="login-password" type="password" autocomplete="current-password" autofocus />
+      <div class="login-actions">
+        <button type="submit" class="btn btn-primary" id="login-submit">Unlock</button>
+      </div>
+    </form>
+    <p class="hint">
+      Set <code>ADMIN_PASSWORD</code> on the server to change the seed value.
+    </p>
+  </section>
 
   <main id="admin-main" hidden>
     <section class="card">
@@ -33,6 +52,24 @@
         <span class="muted" id="status-line">—</span>
       </div>
       <div id="warnings"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Security</h2>
+        <span class="muted">console password</span>
+      </div>
+      <div id="password-state" class="hint"></div>
+      <form id="password-form" class="inline-form">
+        <input id="current-password" type="password" placeholder="Current password" autocomplete="current-password" required />
+        <input id="new-password" type="password" placeholder="New password (min 8 chars)" autocomplete="new-password" required />
+        <input id="confirm-password" type="password" placeholder="Confirm new password" autocomplete="new-password" required />
+        <button class="btn btn-primary" type="submit" id="password-submit">Change password</button>
+      </form>
+      <p class="hint">
+        The password is stored as a salted PBKDF2 hash on the server — never in
+        plain text, and never in these static files.
+      </p>
     </section>
 
     <section class="card">
@@ -99,24 +136,13 @@
     </section>
   </main>
 
-  <section id="login-panel" class="card login-card">
-    <h2>Admin sign in</h2>
-    <p class="muted">
-      Enter the <code>ADMIN_TOKEN</code> your API was started with. It is kept in
-      <code>sessionStorage</code> for this tab only — never in the page source.
-    </p>
-    <p class="muted">
-      The admin API is disabled entirely when <code>ADMIN_TOKEN</code> is not set
-      on the server.
-    </p>
-  </section>
-
   <footer class="foot">
     <span>Admin console · writes go to /api/admin/*</span>
     <span class="muted" id="foot-status">—</span>
   </footer>
 
   <script src="./config.js"></script>
+  <script src="./auth.js"></script>
   <script src="./admin.js"></script>
 </body>
 </html>

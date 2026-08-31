@@ -1,13 +1,12 @@
 /* Admin console for the Smart Bus Optimization API.
  *
- * Talks to /api/admin/* on the FastAPI service. The token lives in
- * sessionStorage (this tab only) and is sent as a bearer header. It is never
- * written into the page source, so a static deploy does not leak it.
+ * Sign in posts the password to /api/admin/login, which checks it server side
+ * against a salted PBKDF2 hash and returns a signed session token. That token
+ * is kept in sessionStorage (this tab only) and sent as a bearer header.
+ * Nothing secret is written into these static files.
  */
 (function () {
   "use strict";
-
-  var TOKEN_KEY = "sbo.adminToken";
 
   var state = {
     apiBase: "",
@@ -27,18 +26,6 @@
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
-  }
-
-  function resolveApiBase() {
-    var params = new URLSearchParams(window.location.search);
-    var fromQuery = params.get("api");
-    if (fromQuery) {
-      localStorage.setItem("sbo.apiBase", fromQuery);
-      return trimSlash(fromQuery);
-    }
-    var stored = localStorage.getItem("sbo.apiBase");
-    if (stored) return trimSlash(stored);
-    return trimSlash(window.API_BASE_URL || "");
   }
 
   function banner(message, kind) {
@@ -68,10 +55,10 @@
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined
     }).then(function (res) {
       if (res.status === 401) {
+        window.SBOAuth.clearToken();
         state.token = "";
-        sessionStorage.removeItem(TOKEN_KEY);
-        showLogin();
-        throw new Error("Admin token rejected. Check ADMIN_TOKEN on the server.");
+        showLogin("Your session expired or was rejected. Sign in again.");
+        throw new Error("Session expired — sign in again.");
       }
       if (res.status === 503) {
         throw new Error(
@@ -93,21 +80,38 @@
 
   /* -------------------------------------------------------------- auth */
 
-  function showLogin() {
+  function showLogin(message) {
     el("admin-main").hidden = true;
     el("login-panel").hidden = false;
-    el("token").focus();
+    el("signout").hidden = true;
+    if (message) {
+      var box = el("login-error");
+      box.textContent = message;
+      box.hidden = false;
+    }
+    el("login-password").focus();
   }
 
   function showAdmin() {
     el("login-panel").hidden = true;
     el("admin-main").hidden = false;
+    el("signout").hidden = false;
+    el("login-error").hidden = true;
+    el("login-password").value = "";
   }
 
-  function connect(tokenValue) {
-    state.token = String(tokenValue || "").trim();
+  // Exchanging the password for a session token. Server side check.
+  function signIn(password) {
+    return window.SBOAuth.login(state.apiBase, password).then(function (session) {
+      window.SBOAuth.setToken(session.token);
+      state.token = session.token;
+      return session;
+    });
+  }
+
+  function connect() {
+    state.token = window.SBOAuth.getToken();
     if (!state.token) { showLogin(); return Promise.resolve(); }
-    sessionStorage.setItem(TOKEN_KEY, state.token);
     return api("/api/admin/status")
       .then(function (status) {
         state.status = status;
@@ -115,7 +119,7 @@
         return loadAll();
       })
       .catch(function (err) {
-        showLogin();
+        // showLogin() has already run for a 401; for anything else surface it.
         banner(esc(err.message), "");
       });
   }
@@ -152,14 +156,23 @@
       s.routes + " routes · " + s.stops + " stops · " + s.buses + " buses";
 
     var warnings = s.warnings || [];
-    if (!warnings.length) {
-      el("warnings").innerHTML = "";
-      return;
+    el("warnings").innerHTML = warnings.length
+      ? '<div class="warnings-box"><strong>Security warnings</strong><ul>' +
+        warnings.map(function (w) { return "<li>" + esc(w) + "</li>"; }).join("") +
+        "</ul></div>"
+      : "";
+
+    // The default password is public knowledge -- make that unmissable.
+    var stateEl = el("password-state");
+    if (s.using_default_password) {
+      stateEl.className = "warnings-box";
+      stateEl.innerHTML =
+        "<strong>You are still using the default password.</strong> " +
+        "Anyone who has read this project's README can sign in. Change it below.";
+    } else {
+      stateEl.className = "hint";
+      stateEl.textContent = "A custom password is set. Sessions expire after 12 hours.";
     }
-    el("warnings").innerHTML =
-      '<div class="warnings-box"><strong>Security warnings</strong><ul>' +
-      warnings.map(function (w) { return "<li>" + esc(w) + "</li>"; }).join("") +
-      "</ul></div>";
   }
 
   function renderBuses() {
@@ -412,17 +425,80 @@
   /* ------------------------------------------------------------- boot */
 
   function boot() {
-    state.apiBase = resolveApiBase();
+    state.apiBase = window.SBOAuth.resolveApiBase();
     el("api-base").value = state.apiBase;
 
-    el("connect").addEventListener("click", function () {
-      var value = el("token").value.trim();
-      if (!value) { banner("Enter the admin token.", ""); return; }
-      connect(value);
+    // --- sign in -------------------------------------------------------
+    el("login-form").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var password = el("login-password").value;
+      var button = el("login-submit");
+      var errorBox = el("login-error");
+      if (!password) {
+        errorBox.textContent = "Enter the admin password.";
+        errorBox.hidden = false;
+        return;
+      }
+      button.disabled = true;
+      button.textContent = "Checking…";
+      errorBox.hidden = true;
+
+      signIn(password).then(function () {
+        button.disabled = false;
+        button.textContent = "Unlock";
+        return connect();
+      }).catch(function (err) {
+        button.disabled = false;
+        button.textContent = "Unlock";
+        errorBox.textContent = err.message;
+        errorBox.hidden = false;
+        el("login-password").select();
+      });
     });
 
-    el("token").addEventListener("keydown", function (e) {
-      if (e.key === "Enter") el("connect").click();
+    el("signout").addEventListener("click", function () {
+      window.SBOAuth.clearToken();
+      state.token = "";
+      state.status = state.network = state.settings = null;
+      banner("");
+      showLogin();
+    });
+
+    // --- change password ------------------------------------------------
+    el("password-form").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var current = el("current-password").value;
+      var next = el("new-password").value;
+      var confirm = el("confirm-password").value;
+      var button = el("password-submit");
+
+      if (next !== confirm) { banner("New passwords do not match.", ""); return; }
+      if (next.length < 8) { banner("New password must be at least 8 characters.", ""); return; }
+
+      button.disabled = true;
+      busy(true, "Changing password…");
+      api("/api/admin/change-password", {
+        method: "POST",
+        body: { current_password: current, new_password: next }
+      })
+        .then(function (res) {
+          el("current-password").value = "";
+          el("new-password").value = "";
+          el("confirm-password").value = "";
+          button.disabled = false;
+          return loadAll().then(function () {
+            banner(
+              res.using_default_password
+                ? "Password changed, but it is still the default — pick something unique."
+                : "Password changed.",
+              res.using_default_password ? "warn" : "ok"
+            );
+          });
+        })
+        .catch(function (err) {
+          button.disabled = false;
+          banner(esc(err.message), "");
+        });
     });
 
     el("api-base").addEventListener("change", function (e) {
@@ -499,11 +575,8 @@
         .catch(function (err) { banner(esc(err.message), ""); });
     });
 
-    // Restore a token saved earlier in this tab.
-    var saved = sessionStorage.getItem(TOKEN_KEY) || "";
-    el("token").value = saved;
-    if (saved) connect(saved);
-    else showLogin();
+    // Resume a session already open in this tab, if it is still valid.
+    connect();
   }
 
   if (document.readyState === "loading") {

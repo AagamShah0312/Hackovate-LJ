@@ -36,7 +36,7 @@
         <select id="route-select"><option value="">All routes</option></select>
       </label>
       <input id="api-base" class="api-input" type="text" placeholder="API base URL" spellcheck="false" />
-      <a class="btn" href="./admin.html">Admin</a>
+      <button id="admin-button" class="btn" type="button">Admin</button>
       <button id="refresh-now" class="btn" type="button">Refresh</button>
     </div>
   </header>
@@ -123,7 +123,23 @@
     <span class="muted" id="foot-status">—</span>
   </footer>
 
+  <!-- Password gate. The check happens on the server; this is only the prompt. -->
+  <div class="modal-backdrop" id="admin-modal" hidden>
+    <form class="modal" id="admin-login-form">
+      <h2>Admin sign in</h2>
+      <p class="modal-sub">Enter the admin password to open the console.</p>
+      <p class="modal-error" id="admin-login-error" hidden></p>
+      <label for="admin-password">Password</label>
+      <input id="admin-password" type="password" autocomplete="current-password" autofocus />
+      <div class="modal-actions">
+        <button type="button" class="btn" id="admin-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="admin-unlock">Unlock</button>
+      </div>
+    </form>
+  </div>
+
   <script src="./config.js"></script>
+  <script src="./auth.js"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="./app.js"></script>
 </body>

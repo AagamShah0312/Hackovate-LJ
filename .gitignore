@@ -53,3 +53,6 @@ Thumbs.db
 # means editing config.py still takes effect on a fresh checkout.
 data/routes.json
 data/settings.json
+# Holds a salted PBKDF2 password hash + the session signing secret. Seeded on
+# first use from ADMIN_PASSWORD; never commit it.
+data/admin.json
