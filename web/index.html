@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Smart Bus Optimization — Live Dashboard</title>
+  <link rel="preconnect" href="https://unpkg.com" crossorigin />
+  <!-- No `integrity` attribute: an SRI hash that drifts out of date silently
+       blocks the script and leaves a blank map. The page degrades to an inline
+       SVG map if the CDN is unavailable anyway. -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">🚌</span>
+      <div>
+        <h1>Smart Bus Optimization</h1>
+        <p class="brand-sub">Live fleet tracking · demand forecasting · timetable optimisation</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <label class="control">
+        <span>Refresh</span>
+        <select id="refresh-select">
+          <option value="0">Off</option>
+          <option value="2000">2s</option>
+          <option value="5000" selected>5s</option>
+          <option value="10000">10s</option>
+          <option value="30000">30s</option>
+        </select>
+      </label>
+      <label class="control">
+        <span>Route</span>
+        <select id="route-select"><option value="">All routes</option></select>
+      </label>
+      <input id="api-base" class="api-input" type="text" placeholder="API base URL" spellcheck="false" />
+      <button id="refresh-now" class="btn" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main>
+    <section class="kpis" id="kpis" aria-label="Key metrics"></section>
+
+    <section class="grid">
+      <div class="card card-map">
+        <div class="card-head">
+          <h2>Live fleet</h2>
+          <span class="muted" id="live-stamp">—</span>
+        </div>
+        <div id="map" role="application" aria-label="Map of live bus positions"></div>
+        <div id="map-fallback" class="fallback" hidden></div>
+        <div class="legend" id="legend"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Buses</h2>
+          <span class="muted" id="bus-count">—</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="bus-table">
+            <thead>
+              <tr><th>Bus</th><th>Route</th><th>Speed</th><th>Load</th><th>Status</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Forecast vs actual demand</h2>
+        <span class="muted" id="demand-meta">—</span>
+      </div>
+      <div id="demand-chart" class="chart"></div>
+      <div class="chart-legend">
+        <span><i class="swatch swatch-actual"></i> Actual tickets sold</span>
+        <span><i class="swatch swatch-predicted"></i> Model prediction</span>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <div class="card-head">
+          <h2>Timetable comparison</h2>
+          <span class="muted">baseline vs demand-optimised</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="compare-table">
+            <thead>
+              <tr><th>Metric</th><th>Original</th><th>Optimised</th><th>Change</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Optimised departures</h2>
+          <span class="muted" id="schedule-meta">—</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table" id="schedule-table">
+            <thead>
+              <tr><th>Trip</th><th>Stop</th><th>Time</th><th>Headway</th><th>Demand</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>Static dashboard · data from the Smart Bus Optimization API</span>
+    <span class="muted" id="foot-status">—</span>
+  </footer>
+
+  <script src="./config.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="./app.js"></script>
+</body>
+</html>

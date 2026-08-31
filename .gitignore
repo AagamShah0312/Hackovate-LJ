@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg-info
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Node (only used by the Vercel build script and the optional jsdom smoke test)
+node_modules/
+npm-debug.log*
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# --------------------------------------------------------------------------
+# data/ is intentionally NOT ignored.
+#
+# The CSVs in data/ are the project's source of truth -- generate_data.py seeds
+# them deterministically (seed 0) and every other module reads them. Ignoring
+# them would mean a fresh clone boots with no fleet at all.
+#
+# If you later move to a real database or object storage, ignore this directory
+# and set DATA_DIR to a mounted disk instead.
+# --------------------------------------------------------------------------

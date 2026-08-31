@@ -1,0 +1,47 @@
+# Render Blueprint -- https://render.com/docs/blueprint-spec
+#
+# Dashboard -> New -> Blueprint, point it at this repo, and Render creates both
+# services from this file. ALLOWED_ORIGINS is marked `sync: false` so Render
+# prompts you for it rather than committing a value here.
+#
+# After the API service is live, copy its URL into the Vercel project's
+# API_BASE_URL environment variable so the static dashboard can reach it.
+
+services:
+  # ---------------------------------------------------------------- API ---
+  - type: web
+    name: smart-bus-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: DATA_DIR
+        value: /app/data
+      - key: SIM_SPEED
+        value: "1.0"
+      # Comma-separated browser origins allowed to call the API.
+      # e.g. https://smart-bus.vercel.app,http://localhost:8000
+      - key: ALLOWED_ORIGINS
+        sync: false
+
+  # ---------------------------------------------------------- Streamlit ---
+  # Optional. The Vercel static dashboard covers the same ground and is much
+  # lighter; this exists if you want the Streamlit UI hosted too.
+  - type: web
+    name: smart-bus-dashboard
+    runtime: docker
+    dockerfilePath: ./Dockerfile.streamlit
+    dockerContext: .
+    plan: free
+    region: singapore
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: PORT
+        value: "8501"
+      - key: DATA_DIR
+        value: /app/data

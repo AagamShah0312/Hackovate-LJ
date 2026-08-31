@@ -1,0 +1,23 @@
+[server]
+headless = true
+address = "0.0.0.0"
+port = 8501
+# Required when the app is embedded in an iframe (preview panes, dashboards).
+enableCORS = false
+enableXsrfProtection = false
+# Render and other PaaS platforms terminate TLS themselves.
+enableWebsocketCompression = false
+maxUploadSize = 5
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+primaryColor = "#4f8cff"
+backgroundColor = "#0b1120"
+secondaryBackgroundColor = "#131c31"
+textColor = "#e6ecf7"
+font = "sans serif"
+
+[logger]
+level = "info"

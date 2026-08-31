@@ -1,0 +1,44 @@
+# Local stack:
+#   http://localhost:8000  -> API + static dashboard (FastAPI)
+#   http://localhost:8501  -> Streamlit dashboard
+#
+#   docker compose up --build
+#   docker compose up --build api        # API only
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+      DATA_DIR: /app/data
+      # Allow the Vercel dashboard and local dev servers to call this API.
+      ALLOWED_ORIGINS: "*"
+      SIM_SPEED: "1.0"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 25s
+      retries: 3
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.streamlit
+    ports:
+      - "8501:8501"
+    environment:
+      PORT: "8501"
+      DATA_DIR: /app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8501/_stcore/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped

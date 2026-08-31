@@ -1,0 +1,10 @@
+# Runtime dependencies for the API service only.
+#
+# Used by the production Docker image and by the Render API service. Deliberately
+# excludes Streamlit -- the API never imports it, and it drags in ~100 MB of
+# packages (pydeck, pyarrow, watchdog, ...) that would only slow deploys down.
+
+pandas==3.0.5
+numpy==2.4.6
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
