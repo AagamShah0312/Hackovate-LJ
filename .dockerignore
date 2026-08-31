@@ -24,6 +24,16 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 
+# Operator state and secrets -- never bake these into a pushed image.
+#
+# data/admin.json is the important one: it holds the PBKDF2 hash of the admin
+# password AND the secret used to sign session tokens. If you have ever run the
+# app locally, that file exists, and `COPY data/ ./data/` would otherwise ship
+# your password hash to anyone who pulls the image.
+data/admin.json
+data/routes.json
+data/settings.json
+
 # Docs and deployment manifests are not needed inside the image
 README.md
 vercel.json

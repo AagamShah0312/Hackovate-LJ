@@ -159,13 +159,13 @@ exchanges it for a short-lived signed session token, and keeps that token in
 
 | File | Purpose |
 |---|---|
-| `Dockerfile` | Production image for the API (also serves `web/`). |
-| `docker-compose.yml` | Runs both locally. |
-| `render.yaml` | Render Blueprint — creates both services from the repo. |
+| `Dockerfile` | Production image for the API (also serves `web/`). Non-root, healthcheck, layer-cached. |
+| `docker-compose.yml` | Runs the stack locally, with a named volume for `data/`. |
+| `.dockerignore` | Keeps `data/admin.json` (the password hash) out of the image. |
+| `render.yaml` | Render Blueprint — creates the API service from the repo. |
 | `vercel.json` | Vercel static deployment of `web/`. |
 | `scripts/build-web-config.mjs` | Vercel build step that bakes the API URL into `web/config.js`. |
 | `requirements.txt` | Runtime dependencies (the API has no separate "slim" set now). |
-| `requirements-api.txt` | API only — what the production image installs. |
 | `Makefile` | `make data`, `make api`, `make up`, `make smoke`, … |
 
 ---
@@ -366,6 +366,12 @@ The admin API accepts writes from the internet, so it is built to fail closed:
 * **The token is never in the page source.** The admin console asks for it at
   runtime and keeps it in `sessionStorage` for that tab only.
 * **No signed cookies, no sessions**, so `allow_credentials` stays `false`.
+* **Everything the dashboard renders is escaped.** The front end builds its
+  tables with `innerHTML`, so every value interpolated into them goes through a
+  shared `esc()` helper that replaces `& < > " '` — including inside HTML
+  attributes. A route name like `<img onerror=…>` renders as text, not markup.
+* **Known-vulnerability scan is clean.** `pip-audit -r requirements.txt --strict`
+  reports no advisories against the four pinned direct dependencies.
 
 Two deliberate trade-offs:
 
@@ -377,6 +383,27 @@ Two deliberate trade-offs:
 
 `/health` intentionally no longer reports the absolute `DATA_DIR` path — it is
 public, and that was a small filesystem-layout leak.
+
+#### What the deployment itself locks down
+
+The audit pass over the deployment files found three real problems; all three
+are fixed in the current `Dockerfile`, `docker-compose.yml` and `.dockerignore`.
+
+| Was | Now |
+|---|---|
+| `.dockerignore` let `data/admin.json` into the image, so `COPY data/ ./data/` baked your password hash **and** session signing secret into every image you pushed | The three runtime-state files (`admin.json`, `routes.json`, `settings.json`) are ignored — an image never carries your credentials |
+| `docker-compose.yml` bind-mounted `./data:/app/data`, which the container user (uid 10001) cannot write to — and `src/store.py` creates `DATA_DIR` at *import* time, so the container died on startup with `PermissionError` | A **named volume** `api-data:/app/data`, seeded from the already-chowned image directory |
+| `Dockerfile` set no `DATA_DIR`, so every service had to be told where its data lived | `DATA_DIR=/app/data` is set in the image |
+
+The image itself runs as a non-root user (uid 10001), and `vercel.json` sends
+`X-Content-Type-Options: nosniff`, `Referrer-Policy` and `X-Frame-Options:
+SAMEORIGIN` on every static response.
+
+⚠️ **The one thing this project cannot fix for you:** on Render's free plan the
+filesystem is ephemeral, so `data/admin.json` is recreated from scratch on every
+deploy. If you set the admin password only from the console, it silently reverts
+to `Admin123`. Set `ADMIN_PASSWORD` in the Render environment (the app re-seeds
+from it on boot) or attach a Render Disk and point `DATA_DIR` at it.
 
 ---
 
@@ -393,45 +420,147 @@ one, use Render — it serves the API *and* the dashboard from a single service.
 │  web/ static │           │  FastAPI (Docker)  │
 │  dashboard   │           │  + web/ at /       │
 └──────────────┘           └────────────────────┘
-                           ```
+```
 
 Vercel is serverless and cannot run a Python web server, so the API goes to
 Render and Vercel serves the static dashboard that calls it. (An earlier version
 of this project used Streamlit; it has been removed for exactly this reason.)
 
-### Render (API)
+### Before you start
 
-**Option A — Blueprint (recommended).** Dashboard → **New** → **Blueprint**,
-select this repo. `render.yaml` creates both services. Render will prompt for
-`ALLOWED_ORIGINS`.
+Both platforms deploy from a **Git remote**, not from your laptop, so push
+first:
 
-**Option B — manual.** New → **Web Service** → this repo → **Docker**. Render
-detects `Dockerfile`. Set:
+```bash
+git add -A && git commit -m "Deploy" && git push origin <your-branch>
+```
 
-* `PORT` = `8000` (Render sets this automatically)
-* `ALLOWED_ORIGINS` = `https://your-app.vercel.app`
-* Health check path = `/health`
+You need a [Render](https://render.com) account and a [Vercel](https://vercel.com)
+account. Sign in with GitHub on both so each can see the repo. Free tiers are
+enough for this project.
+
+Each platform needs the other's URL, so do them **in this order**: Render first
+(it runs fine on its own), then Vercel (which needs Render's URL), then paste
+Vercel's URL back into Render.
+
+### Step 1 — Deploy the API on Render
+
+**Option A — Blueprint (recommended).** Render Dashboard → **New** →
+**Blueprint**, pick this repo. `render.yaml` describes the service for you, and
+Render prompts for the three values marked `sync: false` — `ALLOWED_ORIGINS`,
+`ADMIN_TOKEN` and `ADMIN_PASSWORD`. (Leave `ADMIN_TOKEN` blank unless you want
+`curl` access.)
+
+**Option B — manual.** **New** → **Web Service** → this repo → Runtime
+**Docker**. Render detects the `Dockerfile` automatically. Fill in:
+
+| Setting | Value |
+|---|---|
+| Health check path | `/health` |
+| `PORT` | `8000` (Render injects this) |
+| `DATA_DIR` | `/app/data` |
+| `ALLOWED_ORIGINS` | `https://<your-project>.vercel.app` — use `*` for now if you don't know it yet |
+| `ADMIN_PASSWORD` | **set this now** — a long random string |
+| `ADMIN_TOKEN` | leave blank unless you want `curl` access |
 
 Free instances spin down after ~15 minutes idle and take ~50s to wake on the
-first request. That is a Render behaviour, not a bug in this app.
+first request. That is a Render behaviour, not a bug in this app — the
+dashboard will show "Could not reach the API" until it wakes.
 
-### Vercel (dashboard)
+When it is live, open `https://<your-service>.onrender.com/health`. You want to
+see `{"status":"ok", ...}`.
 
-1. Import the repo. Vercel reads `vercel.json` automatically:
-   * build command `node scripts/build-web-config.mjs`
-   * output directory `web`
-2. Add an environment variable:
-   * `API_BASE_URL` = `https://your-service.onrender.com`
-3. Deploy.
+### Step 2 — Deploy the dashboard on Vercel
 
-`API_BASE_URL` is baked into `web/config.js` at build time (a static site has
-no server runtime, so this is the only way to get an env var into the browser).
-You can also override it at runtime with `?api=https://…` or the header field
-in the dashboard, which persists in `localStorage`.
+1. **Add New** → **Project**, and import the same repo.
+2. Vercel reads `vercel.json` automatically — do **not** override these:
+   * Framework preset: **Other** (there is no framework)
+   * Build command: `node scripts/build-web-config.mjs`
+   * Output directory: `web`
+3. Before you hit deploy, add one environment variable:
+   * `API_BASE_URL` = `https://<your-service>.onrender.com` (no trailing slash)
+4. **Deploy.**
+
+`API_BASE_URL` is baked into `web/config.js` at build time — a static site has
+no server runtime, so writing it into a file is the only way to get an
+environment variable into the browser. You can also override it per-browser at
+runtime with `?api=https://…` or the API field in the dashboard header, which
+persists in `localStorage`.
 
 > **Note:** if `API_BASE_URL` is unset, `web/config.js` is written with an
 > empty base URL (same-origin) — correct for Render and Docker, where the API
 > serves `web/` itself.
+
+### Step 3 — Let the two talk to each other
+
+The Vercel dashboard is a different *origin* from the Render API, so the
+browser will block its calls unless Render permits it. Back on Render, set:
+
+```
+ALLOWED_ORIGINS = https://<your-project>.vercel.app
+```
+
+Save (Render redeploys) and reload the Vercel site. If you see a CORS error in
+the browser console, this value does not match the Vercel URL exactly — no
+trailing slash, and `https://` not `http://`.
+
+This is the one step people miss, and it is why the dashboard loads but shows
+no data.
+
+### Step 4 — Change the admin password
+
+Do this before you show the console to anyone. Until you do, the password is
+`Admin123`, which is written in this README and therefore in every copy of this
+repo on the internet.
+
+1. Open `https://<your-service>.onrender.com/admin.html`
+   (or `https://<your-project>.vercel.app/admin.html` — both work)
+2. Sign in with `Admin123`.
+3. **Security** → enter the current password and a new one (8+ characters).
+
+⚠️ **On Render's free plan the filesystem is ephemeral.** `data/admin.json` is
+written inside the container and is **wiped on the next deploy**, silently
+reverting you to `Admin123`. Either set `ADMIN_PASSWORD` in the Render
+dashboard (the app then re-seeds from it on every boot), or attach a Render
+Disk and point `DATA_DIR` at it. The same applies to every other admin edit.
+
+### Step 5 — Verify
+
+| Check | Expected |
+|---|---|
+| `https://<service>.onrender.com/health` | `{"status":"ok", …}` |
+| Vercel dashboard | KPI cards populate, buses move |
+| Click **Admin** | password prompt appears |
+| Wrong password | error shown, no access |
+| `Admin123` | console opens, with a "default password" banner |
+| After changing it | banner gone; `/api/admin/status` reports `using_default_password: false` |
+
+### One platform instead of two
+
+If you would rather not run Vercel at all: Render alone serves the API *and*
+`web/` from the same origin, so there is no CORS setup and no `API_BASE_URL`.
+Deploy the Render service above, leave `API_BASE_URL` unset, and use
+`https://<your-service>.onrender.com` for everything. That is also exactly what
+`docker compose up` gives you locally.
+
+### Deploying the image anywhere else
+
+```bash
+docker build -t smart-bus-api .
+
+docker run --rm -p 8000:8000 \
+  -e ADMIN_PASSWORD='something-long-and-random' \
+  -e ALLOWED_ORIGINS='https://your-domain' \
+  smart-bus-api
+```
+
+The image runs as a non-root user (uid 10001) and self-checks `/health` every
+30s. Give it a writable volume at `/app/data` if you want admin edits to
+survive a restart:
+
+```bash
+docker run -p 8000:8000 -v smart-bus-data:/app/data smart-bus-api
+```
 
 ### Environment variables
 
@@ -439,12 +568,13 @@ in the dashboard, which persists in `localStorage`.
 |---|---|---|
 | `PORT` | `8000` | API port (Render injects it) |
 | `HOST` | `0.0.0.0` | Bind address |
-| `DATA_DIR` | `<repo>/data` | Where the CSVs live; point at a Render disk to persist changes |
-| `ALLOWED_ORIGINS` | `*` | Comma-separated CORS origins |
+| `DATA_DIR` | `<repo>/data` locally, `/app/data` in Docker | Where the CSVs and `admin.json` live. **Must be writable** — `src/store.py` creates it at import time and an unwritable path is a startup crash, not a deferred error. Point it at a Render disk to persist admin edits |
+| `ALLOWED_ORIGINS` | `*` | Comma-separated browser origins allowed to call the API. Set this to your real Vercel URL once the admin API is on |
 | `SIM_SPEED` | `1.0` | Wall-clock multiplier for the simulation |
 | `ADMIN_TOKEN` | — | Static bearer token for `/api/admin/*` (scripts, `curl`) |
 | `ADMIN_PASSWORD` | `Admin123` | Console password. Set it yourself before the first boot to avoid the default; set it **empty** (with `ADMIN_TOKEN` unset) to disable the admin API |
-| `API_BASE_URL` | — | Vercel build only: Render URL for the dashboard |
+| `API_BASE_URL` | — | Vercel build only: Render URL baked into `web/config.js` |
+| `WEB_CONCURRENCY` | `1` | uvicorn workers; Render sets this from the instance size |
 
 ---
 

@@ -1,10 +1,10 @@
 # Local stack:
-#   http://localhost:8000  -> API + dashboard + admin UI
+#   http://localhost:8000  -> API + dashboard + admin console
 #
 #   docker compose up --build
 #
-# Set ADMIN_TOKEN in a .env file next to this one before starting if you want
-# the admin API enabled (see .env.example).
+# Copy .env.example to .env and set ADMIN_PASSWORD there before starting
+# anything you care about -- the defaults below are for local convenience only.
 
 services:
   api:
@@ -17,14 +17,27 @@ services:
       PORT: "8000"
       DATA_DIR: /app/data
       # Allow the Vercel dashboard and local dev servers to call this API.
+      # Fine for local work; set real origins in production.
       ALLOWED_ORIGINS: "*"
       SIM_SPEED: "1.0"
-      # Local default ONLY. Override in .env for anything real.
+      # Local defaults ONLY. Override in .env for anything real.
       ADMIN_TOKEN: ${ADMIN_TOKEN:-local-dev-token}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin123}
     volumes:
-      # Keeps admin edits (buses, routes, timings) alive across container
-      # rebuilds. Without this they live in the image and reset on rebuild.
-      - ./data:/app/data
+      # A NAMED VOLUME rather than a bind mount, on purpose.
+      #
+      # The container runs as uid 10001 (see Dockerfile) but your ./data on the
+      # host is owned by your own uid (usually 1000). With a bind mount the
+      # app would have no write access to /app/data -- and src/store.py calls
+      # DATA_DIR.mkdir() at *import* time, so the container would die on
+      # startup with PermissionError rather than merely failing later.
+      #
+      # Docker seeds a fresh named volume from the image's /app/data (which is
+      # chowned to appuser), so writes work and admin edits survive rebuilds.
+      #
+      # To read the CSVs out:   docker compose cp api:/app/data ./data-export
+      # To start over:          docker compose down -v
+      - api-data:/app/data
     healthcheck:
       test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
       interval: 30s
@@ -32,3 +45,6 @@ services:
       start_period: 25s
       retries: 3
     restart: unless-stopped
+
+volumes:
+  api-data:
