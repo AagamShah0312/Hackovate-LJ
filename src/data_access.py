@@ -60,9 +60,16 @@ def _read_csv(path: Path, **kwargs) -> pd.DataFrame:
     except OSError:
         return pd.DataFrame()
 
-    key = f"{path.resolve()}::{repr(sorted(kwargs.items()))}"
+    # Key on (mtime, size) rather than mtime alone: a rewrite inside the same
+    # mtime tick (fast SSDs, coarse timestamps) would otherwise serve stale data.
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+
+    key = f"{path.resolve()}::{mtime}:{size}::{repr(sorted(kwargs.items()))}"
     hit = _CACHE.get(key)
-    if hit is not None and hit[0] == mtime:
+    if hit is not None:
         return hit[1].copy()
 
     try:
@@ -197,11 +204,11 @@ def load_routes() -> pd.DataFrame:
     rows = [
         {
             "route_id": rid,
-            "name": meta["name"],
-            "color": meta["color"],
-            "num_stops": len(meta["stops"]),
+            "name": meta.get("name", f"Route {rid}"),
+            "color": meta.get("color", "#6b7280"),
+            "num_stops": len(meta.get("stops", []) or []),
         }
-        for rid, meta in sorted(config.ROUTES.items())
+        for rid, meta in sorted(config.routes_by_id().items())
     ]
     return pd.DataFrame(rows, columns=["route_id", "name", "color", "num_stops"])
 
@@ -209,8 +216,8 @@ def load_routes() -> pd.DataFrame:
 def load_stops() -> pd.DataFrame:
     """One row per stop across all routes."""
     rows = []
-    for rid, meta in sorted(config.ROUTES.items()):
-        for order, stop in enumerate(meta["stops"], start=1):
+    for rid, meta in sorted(config.routes_by_id().items()):
+        for order, stop in enumerate(meta.get("stops", []) or [], start=1):
             rows.append(
                 {
                     "route_id": rid,

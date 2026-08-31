@@ -58,11 +58,17 @@ class _Tracks:
             self.cycle_seconds = 0.0
             return
 
+        # The admin roster is the source of truth for which route a bus is on;
+        # the GPS log is only its movement history. Preferring the roster means
+        # reassigning a bus in the admin takes effect immediately, even if its
+        # recorded track has not been regenerated yet.
+        roster = {str(b["bus_id"]): int(b["route_id"]) for b in config.buses()}
+
         buses: dict[str, dict] = {}
         for bus_id, group in gps.groupby("BusID", sort=True):
             g = group.sort_values("Timestamp")
             buses[str(bus_id)] = {
-                "route_id": int(g["RouteID"].iloc[0]),
+                "route_id": roster.get(str(bus_id), int(g["RouteID"].iloc[0])),
                 "times": g["Timestamp"].to_numpy("datetime64[ns]"),
                 "lat": g["Latitude"].to_numpy(dtype=float),
                 "lon": g["Longitude"].to_numpy(dtype=float),
@@ -84,8 +90,19 @@ def _wrap(tracks: _Tracks, when: datetime) -> datetime:
 def _interpolate(bus: dict, when: datetime) -> dict:
     """Position, speed and heading of one bus at ``when``."""
     times = bus["times"]
-    target = np.datetime64(when, "ns")
 
+    # A bus with a single ping cannot be interpolated between anything. Without
+    # this guard the arithmetic below indexes with -1 and silently relies on
+    # numpy's negative-index wraparound to produce the right answer.
+    if len(times) < 2:
+        return {
+            "lat": round(float(bus["lat"][0]), 6),
+            "lon": round(float(bus["lon"][0]), 6),
+            "speed": round(float(bus["speed"][0]), 1),
+            "heading": 0.0,
+        }
+
+    target = np.datetime64(when, "ns")
     idx = int(np.searchsorted(times, target, side="right"))
     idx = min(max(idx, 1), len(times) - 1)
     lo, hi = idx - 1, idx
@@ -128,8 +145,11 @@ def live_state(at: datetime | str | None = None, route_id: int | None = None) ->
     tracks = _Tracks()
     now = datetime.now()
 
+    s = config.settings()
+    sim_speed = max(float(s["sim_speed"]), 0.0)
+    capacity = max(float(s["bus_capacity"]), 1)
     trips_per_hour = scheduler.trips_per_hour()
-    default_departures = max(60 // max(config.BASE_HEADWAY_MIN, 1), 1)
+    default_departures = max(60 // max(int(s["base_headway_min"]), 1), 1)
 
     if tracks.empty:
         return {
@@ -141,7 +161,7 @@ def live_state(at: datetime | str | None = None, route_id: int | None = None) ->
         }
 
     if at is None:
-        elapsed = time.time() * max(config.SIM_SPEED, 0.0)
+        elapsed = time.time() * sim_speed
         base = tracks.start + timedelta(seconds=elapsed % tracks.cycle_seconds)
     else:
         when = pd.to_datetime(at).to_pydatetime()
@@ -165,7 +185,7 @@ def live_state(at: datetime | str | None = None, route_id: int | None = None) ->
         # otherwise a busy hour would report every single bus as 100% full.
         departures = trips_per_hour.get((bus["route_id"], when.hour)) or default_departures
         load = model.predict(bus["route_id"], when.hour) / max(departures, 1)
-        occupancy = min(100.0, 100.0 * load / max(config.BUS_CAPACITY, 1))
+        occupancy = min(100.0, 100.0 * load / capacity)
 
         buses.append(
             {

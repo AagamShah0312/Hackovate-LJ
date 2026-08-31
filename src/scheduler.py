@@ -4,16 +4,16 @@ There are two schedules in this project:
 
 **Original (baseline)** -- the naive timetable an operator writes without
 looking at any data: the same headway, all day, on every route. It is generated
-once into ``data/original_schedule.csv`` (the file shipped in the repo was an
-empty header row, which is why the dashboard always said "not available").
+into ``data/original_schedule.csv`` (the file shipped in the repo was an empty
+header row, which is why the dashboard always said "not available").
 
 **Optimised** -- the same routes and stops, but the headway breathes with
 demand. For each route and each hour of service we take the predicted demand
 from :mod:`src.model` and scale the baseline headway by how busy that hour is
 relative to the route's own average::
 
-    headway(hour) = clamp(BASE_HEADWAY * route_avg_demand / demand(hour),
-                          MIN_HEADWAY_MIN, MAX_HEADWAY_MIN)
+    headway(hour) = clamp(base_headway * route_avg_demand / demand(hour),
+                          min_headway, max_headway)
 
 Busy hour -> demand above average -> shorter headway -> more buses, less
 crowding. Quiet hour -> demand below average -> longer headway -> the same
@@ -24,10 +24,13 @@ producing an absurd 30-second headway at a spike or a 6-hour gap at 3am.
 to demand, cutting the peak headway in half buys more trips than lengthening
 the off-peak headway saves (Jensen's inequality). The optimised timetable on
 the sample data therefore runs ~28% *more* trips than the flat one: it buys
-shorter waits and better utilisation at the cost of more bus-hours. That is a
-real operating decision, not a bug. Raise ``MAX_HEADWAY_MIN`` if you want the
-optimiser to claw those trips back; lower ``MIN_HEADWAY_MIN`` to let it chase
+shorter waits at the cost of more bus-hours, and utilisation *falls*. That is a
+real operating decision, not a bug. Raise ``max_headway_min`` if you want the
+optimiser to claw those trips back; lower ``min_headway_min`` to let it chase
 peaks harder.
+
+All the knobs come from :func:`src.config.settings`, not from module constants,
+so an admin can retune the timetable at runtime.
 """
 
 from __future__ import annotations
@@ -59,20 +62,25 @@ def reference_date() -> date:
     return datetime.now().date()
 
 
-def _clamp_headway(minutes: float) -> int:
-    return int(max(config.MIN_HEADWAY_MIN, min(config.MAX_HEADWAY_MIN, round(minutes))))
+def _clamp_headway(minutes: float, s: dict) -> int:
+    """Clamp a headway into the operator's configured bounds."""
+    return int(max(s["min_headway_min"], min(s["max_headway_min"], round(minutes))))
 
 
-def _build_trips(route_id: int, hour_headways: dict[int, int], day: date) -> list[dict]:
+def _build_trips(route_id: int, hour_headways: dict[int, int], day: date, s: dict) -> list[dict]:
     """Expand per-hour headways into individual trips and stop times."""
     stops = config.stops_for(route_id)
     if not stops:
         return []
 
+    start_hour = int(s["service_start_hour"])
+    end_hour = int(s["service_end_hour"])
+    stop_travel = int(s["stop_travel_min"])
+
     rows: list[dict] = []
     trip_no = 0
-    for hour in range(config.SERVICE_START_HOUR, config.SERVICE_END_HOUR):
-        headway = _clamp_headway(hour_headways.get(hour, config.BASE_HEADWAY_MIN))
+    for hour in range(start_hour, end_hour):
+        headway = _clamp_headway(hour_headways.get(hour, s["base_headway_min"]), s)
         demand = model.predict(route_id, hour)
         for minute in range(0, 60, headway):
             trip_no += 1
@@ -84,7 +92,7 @@ def _build_trips(route_id: int, hour_headways: dict[int, int], day: date) -> lis
                         "trip_id": f"R{route_id}T{trip_no:03d}",
                         "stop_id": stop["stop_id"],
                         "stop_name": stop["stop_name"],
-                        "scheduled_time": depart + timedelta(minutes=order * config.STOP_TRAVEL_MIN),
+                        "scheduled_time": depart + timedelta(minutes=order * stop_travel),
                         "headway_min": headway,
                         "predicted_demand": round(demand, 2),
                     }
@@ -102,24 +110,29 @@ def _as_frame(rows: list[dict]) -> pd.DataFrame:
 # Schedules
 # --------------------------------------------------------------------------
 def build_baseline_schedule(day: date | None = None) -> pd.DataFrame:
-    """Flat ``BASE_HEADWAY_MIN`` headway on every route, all day."""
+    """Flat ``base_headway_min`` headway on every route, all day."""
+    s = config.settings()
     day = day or reference_date()
+
+    base = s["base_headway_min"]
+    hours = range(int(s["service_start_hour"]), int(s["service_end_hour"]))
+
     rows: list[dict] = []
     for route_id in config.route_ids():
-        headways = {h: config.BASE_HEADWAY_MIN for h in range(config.SERVICE_START_HOUR, config.SERVICE_END_HOUR)}
-        rows.extend(_build_trips(route_id, headways, day))
+        rows.extend(_build_trips(route_id, {h: base for h in hours}, day, s))
     return _as_frame(rows)
 
 
 def build_optimized_schedule(day: date | None = None, lookup: pd.DataFrame | None = None) -> pd.DataFrame:
     """Demand-aware headways derived from the model's hourly predictions."""
+    s = config.settings()
     day = day or reference_date()
     if lookup is None:
         lookup = data_access.load_pred_lookup()
 
-    rows: list[dict] = []
-    service_hours = range(config.SERVICE_START_HOUR, config.SERVICE_END_HOUR)
+    service_hours = range(int(s["service_start_hour"]), int(s["service_end_hour"]))
 
+    rows: list[dict] = []
     for route_id in config.route_ids():
         demands = {h: model.predict(route_id, h, lookup) for h in service_hours}
         avg_demand = sum(demands.values()) / len(demands) if demands else 0.0
@@ -127,13 +140,13 @@ def build_optimized_schedule(day: date | None = None, lookup: pd.DataFrame | Non
         headways: dict[int, int] = {}
         for hour, demand in demands.items():
             if avg_demand <= 0 or demand <= 0:
-                # No signal for this hour: run the service, but no more often
-                # than the baseline, and never less often than the cap.
-                headways[hour] = config.MAX_HEADWAY_MIN
+                # No signal for this hour: run the service, but never less
+                # often than the cap.
+                headways[hour] = int(s["max_headway_min"])
                 continue
-            headways[hour] = _clamp_headway(config.BASE_HEADWAY_MIN * avg_demand / demand)
+            headways[hour] = _clamp_headway(s["base_headway_min"] * avg_demand / demand, s)
 
-        rows.extend(_build_trips(route_id, headways, day))
+        rows.extend(_build_trips(route_id, headways, day, s))
 
     return _as_frame(rows)
 
@@ -141,22 +154,34 @@ def build_optimized_schedule(day: date | None = None, lookup: pd.DataFrame | Non
 # --------------------------------------------------------------------------
 # Comparison
 # --------------------------------------------------------------------------
+def _empty_summary(label: str) -> dict:
+    """Must expose exactly the same keys as the populated summary.
+
+    Returning a different shape for the empty case is how consumers end up
+    with KeyErrors that only appear on a fresh install.
+    """
+    return {
+        "label": label,
+        "routes": 0,
+        "trips": 0,
+        "stop_times": 0,
+        "avg_headway_min": 0.0,
+        "min_headway_min": 0.0,
+        "max_headway_min": 0.0,
+        "avg_wait_min": 0.0,
+        "demand_total": 0.0,
+        "capacity_supplied": 0,
+        "utilisation_pct": 0.0,
+    }
+
+
 def _summarise(schedule: pd.DataFrame, label: str) -> dict:
     """Fleet-level KPIs for one schedule."""
-    hours = config.SERVICE_END_HOUR - config.SERVICE_START_HOUR
     if schedule.empty:
-        return {
-            "label": label,
-            "routes": 0,
-            "trips": 0,
-            "stop_times": 0,
-            "avg_headway_min": 0.0,
-            "peak_headway_min": 0.0,
-            "avg_wait_min": 0.0,
-            "capacity_supplied": 0,
-            "demand_served": 0.0,
-            "utilisation_pct": 0.0,
-        }
+        return _empty_summary(label)
+
+    s = config.settings()
+    hours = int(s["service_end_hour"]) - int(s["service_start_hour"])
 
     trips = int(schedule["trip_id"].nunique())
     num_routes = int(schedule["route_id"].nunique()) or 1
@@ -179,7 +204,7 @@ def _summarise(schedule: pd.DataFrame, label: str) -> dict:
     )
 
     demand_total = float(per_hour["demand"].sum())
-    capacity_supplied = int(per_hour["trips"].sum() * config.BUS_CAPACITY)
+    capacity_supplied = int(per_hour["trips"].sum() * s["bus_capacity"])
 
     return {
         "label": label,
@@ -238,17 +263,42 @@ def trips_per_hour(schedule: pd.DataFrame | None = None) -> dict[tuple[int, int]
     return {(int(route), int(hour)): int(n) for (route, hour), n in counts.items()}
 
 
-def load_or_build_original() -> pd.DataFrame:
-    """Return the baseline schedule, generating it if the file is missing/empty."""
-    existing = data_access.load_original_schedule()
-    if not existing.empty:
-        return existing
+def load_or_build_original(force: bool = False) -> pd.DataFrame:
+    """Return the baseline schedule, generating it if the file is missing/empty.
+
+    ``force=True`` regenerates it even when a file exists -- used after the
+    admin edits the network, when the old baseline no longer matches the stops.
+    """
+    if not force:
+        existing = data_access.load_original_schedule()
+        if not existing.empty:
+            return existing
+
     built = build_baseline_schedule()
     if not built.empty:
-        built.to_csv(config.ORIGINAL_SCHEDULE, index=False)
-        data_access.invalidate_cache()
+        save_schedule(built, config.ORIGINAL_SCHEDULE)
         print(f"Generated baseline schedule -> {config.ORIGINAL_SCHEDULE}")
     return built
+
+
+def save_schedule(frame: pd.DataFrame, path: Path) -> None:
+    """Write a timetable atomically and drop the read cache."""
+    import os
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=".csv")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            frame.to_csv(fh, index=False)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    data_access.invalidate_cache()
 
 
 # --------------------------------------------------------------------------
@@ -257,8 +307,7 @@ def load_or_build_original() -> pd.DataFrame:
 def main() -> None:
     original = load_or_build_original()
     optimized = build_optimized_schedule()
-    optimized.to_csv(config.OPTIMIZED_SCHEDULE, index=False)
-    data_access.invalidate_cache()
+    save_schedule(optimized, config.OPTIMIZED_SCHEDULE)
 
     print(f"Saved optimized schedule -> {config.OPTIMIZED_SCHEDULE}")
 

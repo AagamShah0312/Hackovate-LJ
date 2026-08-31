@@ -1,9 +1,10 @@
 # Local stack:
-#   http://localhost:8000  -> API + static dashboard (FastAPI)
-#   http://localhost:8501  -> Streamlit dashboard
+#   http://localhost:8000  -> API + dashboard + admin UI
 #
 #   docker compose up --build
-#   docker compose up --build api        # API only
+#
+# Set ADMIN_TOKEN in a .env file next to this one before starting if you want
+# the admin API enabled (see .env.example).
 
 services:
   api:
@@ -18,27 +19,16 @@ services:
       # Allow the Vercel dashboard and local dev servers to call this API.
       ALLOWED_ORIGINS: "*"
       SIM_SPEED: "1.0"
+      # Local default ONLY. Override in .env for anything real.
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-local-dev-token}
+    volumes:
+      # Keeps admin edits (buses, routes, timings) alive across container
+      # rebuilds. Without this they live in the image and reset on rebuild.
+      - ./data:/app/data
     healthcheck:
       test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       start_period: 25s
-      retries: 3
-    restart: unless-stopped
-
-  dashboard:
-    build:
-      context: .
-      dockerfile: Dockerfile.streamlit
-    ports:
-      - "8501:8501"
-    environment:
-      PORT: "8501"
-      DATA_DIR: /app/data
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8501/_stcore/health"]
-      interval: 30s
-      timeout: 5s
-      start_period: 30s
       retries: 3
     restart: unless-stopped

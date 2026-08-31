@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Admin · Smart Bus Optimization</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./admin.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <a class="brand-mark" href="./index.html" title="Back to dashboard">🚌</a>
+      <div>
+        <h1>Admin · Smart Bus Optimization</h1>
+        <p class="brand-sub">Add and remove buses · edit routes and paths · change timings</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <a class="btn" href="./index.html">← Dashboard</a>
+      <input id="api-base" class="api-input" type="text" placeholder="API base URL" spellcheck="false" />
+      <input id="token" class="api-input" type="password" placeholder="Admin token" autocomplete="off" />
+      <button id="connect" class="btn btn-primary" type="button">Connect</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main id="admin-main" hidden>
+    <section class="card">
+      <div class="card-head">
+        <h2>Status</h2>
+        <span class="muted" id="status-line">—</span>
+      </div>
+      <div id="warnings"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Buses</h2>
+        <span class="muted" id="bus-count">—</span>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table" id="bus-table">
+          <thead>
+            <tr><th>Bus</th><th>Route</th><th>Origin</th><th>GPS</th><th>Actions</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <form id="add-bus-form" class="inline-form">
+        <input id="new-bus-id" type="text" placeholder="Bus id e.g. R3B1" required />
+        <select id="new-bus-route"></select>
+        <button class="btn btn-primary" type="submit">Add bus</button>
+      </form>
+      <p class="hint">
+        A new bus gets a synthetic GPS track that walks its route out and back.
+        Bus ids may contain letters, digits, <code>-</code> and <code>_</code> only.
+      </p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Routes &amp; paths</h2>
+        <button class="btn" id="refresh-network" type="button">Reload</button>
+      </div>
+      <form id="add-route-form" class="inline-form">
+        <input id="new-route-name" type="text" placeholder="Route name e.g. R3 · Whitefield ↔ Majestic" required />
+        <input id="new-route-color" type="color" value="#16a34a" title="Route colour" />
+        <button class="btn btn-primary" type="submit">Add route</button>
+      </form>
+      <div id="routes-editor"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Timings</h2>
+        <button class="btn btn-primary" id="save-settings" type="button">Save timings</button>
+      </div>
+      <div id="settings-form" class="settings-grid"></div>
+      <p class="hint">
+        Timings change the timetable, not the data. Press <strong>Rebuild</strong>
+        afterwards to regenerate both schedules with the new values.
+      </p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Rebuild</h2>
+        <span class="muted">recompute the model and both timetables</span>
+      </div>
+      <p class="hint">
+        Run this after editing routes, stops or timings. It re-cleans the GPS log,
+        rebuilds the hourly demand lookup, and regenerates the baseline and
+        optimised timetables.
+      </p>
+      <button class="btn btn-primary" id="rebuild" type="button">Rebuild now</button>
+      <pre id="rebuild-output" class="output" hidden></pre>
+    </section>
+  </main>
+
+  <section id="login-panel" class="card login-card">
+    <h2>Admin sign in</h2>
+    <p class="muted">
+      Enter the <code>ADMIN_TOKEN</code> your API was started with. It is kept in
+      <code>sessionStorage</code> for this tab only — never in the page source.
+    </p>
+    <p class="muted">
+      The admin API is disabled entirely when <code>ADMIN_TOKEN</code> is not set
+      on the server.
+    </p>
+  </section>
+
+  <footer class="foot">
+    <span>Admin console · writes go to /api/admin/*</span>
+    <span class="muted" id="foot-status">—</span>
+  </footer>
+
+  <script src="./config.js"></script>
+  <script src="./admin.js"></script>
+</body>
+</html>

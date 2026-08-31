@@ -15,7 +15,6 @@ env/
 .env
 .env.*
 !.env.example
-.streamlit/secrets.toml
 
 # Node (only used by the Vercel build script and the optional jsdom smoke test)
 node_modules/
@@ -44,4 +43,13 @@ Thumbs.db
 #
 # If you later move to a real database or object storage, ignore this directory
 # and set DATA_DIR to a mounted disk instead.
+#
+# The two exceptions are below: they are operator state, not seed data.
 # --------------------------------------------------------------------------
+
+# Mutable state written by the admin API at runtime (buses, routes, timings).
+# Seeded from the DEFAULT_* values in src/config.py on first read, and only
+# created when an admin actually changes something. Keeping them out of git
+# means editing config.py still takes effect on a fresh checkout.
+data/routes.json
+data/settings.json

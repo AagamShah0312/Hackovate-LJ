@@ -20,15 +20,24 @@ data (CSV)  →  clean  →  model  →  scheduler  →  API  →  dashboard
 ```bash
 pip install -r requirements.txt
 make data          # generate → clean → model → schedules
-make api           # http://localhost:8000  (API + dashboard)
+make api           # http://localhost:8000
 ```
+
+Then open:
+
+* **http://localhost:8000** — the dashboard (live map, KPIs, forecast, timetables)
+* **http://localhost:8000/admin.html** — the admin console
+* **http://localhost:8000/docs** — interactive API docs
+
+`make api` sets `ADMIN_TOKEN=local-dev-token` so the admin console works out of
+the box. It is deliberately weak, and the server prints a loud warning about it
+on boot — change it before exposing anything.
 
 Or with Docker:
 
 ```bash
 docker compose up --build
-#   http://localhost:8000   API + static dashboard
-#   http://localhost:8501   Streamlit dashboard
+#   http://localhost:8000   API + dashboard + admin console
 ```
 
 Then: `make smoke` to confirm every endpoint returns `200`.
@@ -98,7 +107,7 @@ generate_data.py  ──▶ gps_data.csv ────▶ clean_data.py ──▶
                                         simulator.py ◀────────────────────────────┘
                                                │
                                                ▼
-                                     api.py ──▶ web/ dashboard + Streamlit
+                                     api.py ──▶ web/ dashboard + admin
 ```
 
 Each arrow is one command you can run on its own.
@@ -119,25 +128,37 @@ Each arrow is one command you can run on its own.
 | `scheduler.py` | Builds the baseline and optimised timetables, and compares them. |
 | `simulator.py` | Computes where every bus is, on demand. |
 | `api.py` | **New.** FastAPI service — the thing Render runs. |
-| `streamlit_app.py` | Local/Docker Streamlit dashboard. |
+| `store.py` | Reads/writes the mutable JSON state (routes, buses, settings) with atomic, cached file I/O. |
+| `admin.py` | All write operations: add/remove buses, edit routes and stop paths, change timings, rebuild. Validates everything. |
+| `security.py` | Bearer-token auth for the admin API, constant-time comparison, brute-force throttling, startup config warnings. |
 
-### `web/` — the deployable dashboard
+### `web/` — the deployable front end
 
-Plain HTML/CSS/vanilla JS. No build step, no npm install, no framework. Leaflet
-loads from a CDN; if it is blocked, the page falls back to an inline SVG map so
-you still see the fleet.
+Plain HTML/CSS/vanilla JS. No build step, no npm install, no framework.
+
+| File | Purpose |
+|---|---|
+| `index.html` / `app.js` | The public dashboard: live map, KPIs, demand chart, timetable comparison |
+| `admin.html` / `admin.js` / `admin.css` | The admin console: buses, routes, stop paths, timings, rebuild |
+| `config.js` | The API base URL, rewritten at build time on Vercel |
+
+Leaflet loads from a CDN; if it is blocked, the dashboard falls back to an
+inline SVG map so you still see the fleet.
+
+The admin console lives at **`/admin.html`**. It asks for the token in the page
+and holds it in `sessionStorage` — nothing secret is baked into the static
+files, so `web/` is safe to deploy publicly.
 
 ### Root — deployment
 
 | File | Purpose |
 |---|---|
 | `Dockerfile` | Production image for the API (also serves `web/`). |
-| `Dockerfile.streamlit` | Image for the Streamlit UI. |
 | `docker-compose.yml` | Runs both locally. |
 | `render.yaml` | Render Blueprint — creates both services from the repo. |
 | `vercel.json` | Vercel static deployment of `web/`. |
 | `scripts/build-web-config.mjs` | Vercel build step that bakes the API URL into `web/config.js`. |
-| `requirements.txt` | Everything (API + Streamlit). |
+| `requirements.txt` | Runtime dependencies (the API has no separate "slim" set now). |
 | `requirements-api.txt` | API only — what the production image installs. |
 | `Makefile` | `make data`, `make api`, `make up`, `make smoke`, … |
 
@@ -249,6 +270,78 @@ curl http://localhost:8000/api/state | jq '.buses[0]'
 }
 ```
 
+### Admin API
+
+Everything under `/api/admin/*` can change the network. It is **disabled unless
+you set `ADMIN_TOKEN`**, and every call needs `Authorization: Bearer <token>`.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/admin/status` | Is admin on, current network size, security warnings |
+| `GET /api/admin/network` | Full routes + stops + bus roster |
+| `POST /api/admin/buses` | Add a bus — body `{"bus_id": "R3B1", "route_id": 3}` |
+| `PATCH /api/admin/buses/{id}` | Move a bus to another route — `{"route_id": 2}` |
+| `DELETE /api/admin/buses/{id}` | Remove a bus and its GPS history |
+| `POST /api/admin/routes` | Create a route — `{"name": "...", "color": "#16a34a"}` |
+| `PATCH /api/admin/routes/{id}` | Rename / recolour |
+| `DELETE /api/admin/routes/{id}` | Remove a route, its buses and its ticket history |
+| `POST /api/admin/routes/{id}/stops` | Append a stop |
+| `PUT /api/admin/routes/{id}/stops` | Replace the whole path — `{"stops": [...]}` |
+| `PATCH /api/admin/routes/{id}/stops/{stop_id}` | Edit one stop's name, coordinates or order |
+| `DELETE /api/admin/routes/{id}/stops/{stop_id}` | Remove a stop |
+| `POST /api/admin/routes/{id}/regenerate-tracks` | Re-synthesise bus tracks along the current path |
+| `GET`/`PATCH /api/admin/settings` | Read or change the timings |
+| `POST /api/admin/rebuild` | Recompute the model and both timetables |
+
+```bash
+export ADMIN_TOKEN=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
+
+curl -X POST http://localhost:8000/api/admin/buses \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"bus_id": "R3B1", "route_id": 1}'
+
+curl -X POST http://localhost:8000/api/admin/rebuild \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" -d '{}'
+```
+
+Editing routes, stops or timings changes the inputs, not the derived files —
+press **Rebuild** (or call `/api/admin/rebuild`) to regenerate the timetables.
+
+---
+
+## 🔐 Security notes
+
+The admin API accepts writes from the internet, so it is built to fail closed:
+
+* **Off by default.** No `ADMIN_TOKEN` → every admin route returns `503`. You
+  cannot accidentally ship an open write API.
+* **Constant-time token comparison** (`secrets.compare_digest`), and identical
+  error text for "missing" and "wrong" tokens so the response confirms nothing.
+* **Brute-force throttling:** 10 failed attempts from one client within 5
+  minutes earns a `429` for the rest of the window.
+* **Strict input validation.** Ids match `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`,
+  names reject `< > & " ' \ ` and control characters, colours must be `#rrggbb`,
+  and every numeric setting is range-checked with cross-field rules
+  (`end > start`, `min ≤ max`). Bad input is `400`, never `500`.
+* **Caps on growth:** 50 routes, 100 stops per route, 300 buses.
+* **Startup warnings** if the token is a known placeholder, is under 12
+  characters, or if `ALLOWED_ORIGINS` is `*` while admin is enabled.
+* **The token is never in the page source.** The admin console asks for it at
+  runtime and keeps it in `sessionStorage` for that tab only.
+* **No signed cookies, no sessions**, so `allow_credentials` stays `false`.
+
+Two deliberate trade-offs:
+
+1. `ALLOWED_ORIGINS` defaults to `*` because the public endpoints are read-only
+   demo data. Once you enable the admin API, **set it to your real origins**.
+2. The throttle is per-process. Behind a load balancer each worker counts
+   separately, so it is a speed bump rather than a hard wall. Use a real rate
+   limiter at the edge if this ever matters.
+
+`/health` intentionally no longer reports the absolute `DATA_DIR` path — it is
+public, and that was a small filesystem-layout leak.
+
 ---
 
 ## 🚀 Deploying
@@ -264,14 +357,11 @@ one, use Render — it serves the API *and* the dashboard from a single service.
 │  web/ static │           │  FastAPI (Docker)  │
 │  dashboard   │           │  + web/ at /       │
 └──────────────┘           └────────────────────┘
-                           ┌────────────────────┐
-                           │ Streamlit (opt.)   │
-                           └────────────────────┘
-```
+                           ```
 
-Streamlit cannot run on Vercel — it needs a long-running server, and Vercel is
-serverless. So the API goes to Render, and Vercel serves the static dashboard
-that calls it.
+Vercel is serverless and cannot run a Python web server, so the API goes to
+Render and Vercel serves the static dashboard that calls it. (An earlier version
+of this project used Streamlit; it has been removed for exactly this reason.)
 
 ### Render (API)
 
@@ -316,6 +406,7 @@ in the dashboard, which persists in `localStorage`.
 | `DATA_DIR` | `<repo>/data` | Where the CSVs live; point at a Render disk to persist changes |
 | `ALLOWED_ORIGINS` | `*` | Comma-separated CORS origins |
 | `SIM_SPEED` | `1.0` | Wall-clock multiplier for the simulation |
+| `ADMIN_TOKEN` | — | Bearer token for `/api/admin/*`. **Unset = admin API disabled** |
 | `API_BASE_URL` | — | Vercel build only: Render URL for the dashboard |
 
 ---
@@ -335,9 +426,9 @@ could only run on one Windows laptop, from one folder.
 | 4 | `data/original_schedule.csv` was an empty header row | The scheduler now generates a real baseline timetable |
 | 5 | `scheduler.py` only ever printed `head()`/`dtypes` | Implements the optimiser and writes `optimized_schedule.csv` |
 | 6 | `gps_data_clean.csv` was missing `BusID`, which `simulator.py` reads | Regenerated; the loader now guarantees the schema |
-| 7 | `streamlit_app.py` ended with `time.sleep(15)` + `st.rerun()` | That sleeps the *server* thread — the app freezes for 15s and gets slower with every viewer. Replaced with `streamlit-autorefresh` |
+| 7 | `streamlit_app.py` ended with `time.sleep(15)` + `st.rerun()` | That sleeps the *server* thread — the app freezes for 15s and gets slower with every viewer. Streamlit has since been **removed** entirely; the dashboard is now a static page with a client-side timer, which cannot block anything |
 | 8 | The forecast chart looked for a `Predicted` column that `model.py` never wrote (it wrote `TicketsSold`) | `model.py` emits `Predicted`; loaders accept either name |
-| 9 | `streamlit_app.py` read `../data/...`, breaking under `streamlit run` from the repo root | Paths via `src/config.py` |
+| 9 | `/health` returned the absolute server-side `DATA_DIR` path | Removed — it is a public endpoint and leaked filesystem layout |
 
 **Production-readiness changes**
 
@@ -345,17 +436,43 @@ could only run on one Windows laptop, from one folder.
   known schemas, no exception on missing files.
 * `src/api.py` — FastAPI service with CORS, `/health`, error handling, and
   auto-generation of any missing schedule.
-* `web/` — static dashboard deployable to Vercel.
+* `web/` — static dashboard plus admin console, deployable to Vercel.
 * Docker images, `docker-compose.yml`, `render.yaml`, `vercel.json`,
   `Makefile`, `.gitignore`, `.dockerignore`, `.env.example`.
-* `requirements.txt` split into a full set and a slim API-only set (the
-  original was a 46-package `pip freeze` including `GitPython` and `colorama`).
+* `requirements.txt` trimmed to the 4 direct dependencies (the original was a
+  46-package `pip freeze` including `GitPython` and `colorama`). The separate
+  API-only file is gone now that Streamlit is not there to bloat it.
+
+**Streamlit removed.** It could not run on Vercel (serverless) and its
+`time.sleep()` refresh model blocks the server thread. The static dashboard
+covers the same ground with a client-side timer.
+
+**Small bugs found in the second pass** (beyond the original nine):
+
+| Problem | Fix |
+|---|---|
+| `scheduler._summarise` returned *different keys* for an empty schedule (`peak_headway_min`, `demand_served`) than for a populated one | A shared `_empty_summary()`; the mismatch would have raised `KeyError` on a fresh install |
+| `ALLOWED_ORIGINS=""` produced an empty list, which means "allow nothing" | Falls back to `*` |
+| `at=` parsing did `at.replace("Z","+00:00").replace("+00:00","")`, mangling any offset | Real ISO-8601 parsing with a 64-character length cap |
+| CSV cache keyed on mtime alone — a rewrite inside the same tick served stale data | Keyed on `(mtime, size)` |
+| Non-atomic CSV writes truncated the file before writing | `store.write_csv` writes a temp file and `os.replace`s it |
+| `next(p for p in ...)` inside the demand payload could raise `StopIteration` | `next(..., None)` with a skip |
+| `simulator._interpolate` relied on numpy's negative-index wraparound for a bus with one ping | Explicit `len(times) < 2` guard |
+| Timetables were rebuilt from module constants, so nothing was tunable | All knobs now read from live settings |
 
 **Simulator redesign.** It used to be a background process writing
 `current_state.json` to disk. That state dies whenever the process dies — on
 every Render deploy — and cannot work on serverless at all. It now computes
 positions on request from the wall clock. Nothing is stored between requests.
 `--write` preserves the old on-disk behaviour if you want it.
+
+**New: the admin system.** Buses, routes, stop paths and timings are all
+editable at runtime now. Two new JSON files under `data/` hold that state
+(`routes.json`, `settings.json`), seeded from the `DEFAULT_*` values in
+`src/config.py` and written atomically. Changing a route's path does not
+silently leave the buses driving the old road — *Regenerate tracks* re-synthesises
+them along the new one. Buses sourced from real GPS (`synthetic: false`) are
+never overwritten.
 
 ---
 
@@ -368,15 +485,21 @@ Worth knowing before you build on this:
 2. **Files as a database.** CSVs in `data/` are the source of truth. Fine at
    this size; move to SQLite/Postgres before the data grows, and set `DATA_DIR`
    to a Render disk.
-3. **Render's filesystem is ephemeral.** Anything the app writes at runtime is
-   lost on redeploy. The committed CSVs are what survive.
+3. **Render's filesystem is ephemeral.** Anything the app writes at runtime —
+   including every admin edit — is lost on redeploy unless you attach a Render
+   Disk and point `DATA_DIR` at it. This is the single biggest caveat for the
+   admin feature.
 4. **The optimiser grows the fleet.** +28% trips on this data. See above.
 5. **Synthetic data.** Coordinates are plausible central-Bengaluru streets, but
    the routes are straight lines with a random walk, not real roads. Replace
-   `config.ROUTES` with your real GTFS stops when you have them.
-6. **No tests.** There is `make smoke` (endpoint status codes) but no unit test
-   suite yet.
-7. **Leaflet from a CDN.** `web/` loads Leaflet from unpkg, with an inline-SVG
+   `DEFAULT_ROUTES` in `src/config.py` with your real GTFS stops.
+6. **Admin writes are not transactional.** Each operation writes one or two
+   files. A crash between them can leave the GPS log and the roster slightly
+   out of sync; *Rebuild* will bring the derived files back in line.
+7. **No automated test suite.** There is `make smoke` (endpoint status codes)
+   but no `pytest` suite yet — the highest-value next step given there are now
+   write endpoints.
+8. **Leaflet from a CDN.** `web/` loads Leaflet from unpkg, with an inline-SVG
    fallback. Vendor it into `web/vendor/` if you need to run fully offline.
 
 ---
@@ -395,10 +518,16 @@ Worth knowing before you build on this:
 
 ## 🗺️ Next steps, roughly in order of value
 
-1. Add several days of ticket data → the forecast becomes real.
-2. Add a held-out split so you can report honest forecast error.
-3. Swap the lookup model for a gradient-boosted regressor behind the same
+1. **Add a `pytest` suite.** There are now write endpoints with validation
+   rules — they deserve automated tests more than anything else here. Start
+   with `admin` (validation rejects bad input) and `scheduler` (settings
+   changes actually reach the timetable).
+2. Add several days of ticket data → the forecast becomes real.
+3. Add a held-out split so you can report honest forecast error.
+4. Swap the lookup model for a gradient-boosted regressor behind the same
    `predict(route, hour)` signature.
-4. Move `data/` to SQLite or Postgres; keep the CSVs as a seed script.
-5. Add `pytest` coverage for `clean_data`, `model` and `scheduler`.
+5. Move `data/` to SQLite or Postgres — especially if the admin feature is
+   going to be used on Render, where the filesystem is ephemeral.
 6. Constrain the optimiser to a fixed fleet size and optimise within it.
+7. Add an admin audit log (who changed what, when) once more than one person
+   has the token.

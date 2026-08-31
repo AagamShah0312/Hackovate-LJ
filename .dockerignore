@@ -30,4 +30,3 @@ vercel.json
 render.yaml
 docker-compose.yml
 Dockerfile
-Dockerfile.streamlit

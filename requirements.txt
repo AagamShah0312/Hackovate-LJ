@@ -1,10 +1,11 @@
-# Everything needed to run the whole project locally: API + Streamlit dashboard.
+# Runtime dependencies.
 #
 # The original requirements.txt was a raw `pip freeze` (~46 packages including
 # colourama, GitPython and other transitive noise). These are the direct
 # dependencies only, pinned to versions this project is tested against.
 #
-# For the slim production API image see requirements-api.txt.
+# There is no separate "slim" requirements file any more: Streamlit has been
+# removed, so this is both the local and the production dependency set.
 
 # --- data pipeline -------------------------------------------------------
 pandas==3.0.5
@@ -13,7 +14,3 @@ numpy==2.4.6
 # --- API service ---------------------------------------------------------
 fastapi==0.141.1
 uvicorn[standard]==0.52.4
-
-# --- Streamlit dashboard (local / Docker) --------------------------------
-streamlit==1.62.0
-streamlit-autorefresh==1.0.1

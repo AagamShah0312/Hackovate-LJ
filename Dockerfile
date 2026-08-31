@@ -22,8 +22,8 @@ WORKDIR /app
 
 # Install dependencies before copying source so this layer is cached across
 # code-only changes.
-COPY requirements-api.txt ./
-RUN pip install --no-cache-dir -r requirements-api.txt
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src/ ./src/
 COPY data/ ./data/

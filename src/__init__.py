@@ -5,7 +5,6 @@ modules work no matter how they are launched:
 
     python src/model.py
     uvicorn src.api:app
-    streamlit run src/streamlit_app.py
 
 which is what all the ``../data/...`` relative paths in the original scripts
 could not do.
@@ -18,4 +17,15 @@ _ROOT = str(Path(__file__).resolve().parent.parent)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-__all__ = ["config", "data_access", "generate_data", "clean_data", "model", "scheduler", "simulator"]
+__all__ = [
+    "config",
+    "store",
+    "data_access",
+    "generate_data",
+    "clean_data",
+    "model",
+    "scheduler",
+    "simulator",
+    "admin",
+    "security",
+]

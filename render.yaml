@@ -1,14 +1,17 @@
 # Render Blueprint -- https://render.com/docs/blueprint-spec
 #
-# Dashboard -> New -> Blueprint, point it at this repo, and Render creates both
-# services from this file. ALLOWED_ORIGINS is marked `sync: false` so Render
-# prompts you for it rather than committing a value here.
+# Dashboard -> New -> Blueprint, point it at this repo, and Render creates the
+# service from this file. ALLOWED_ORIGINS and ADMIN_TOKEN are marked
+# `sync: false` so Render prompts you for them rather than committing values.
 #
-# After the API service is live, copy its URL into the Vercel project's
+# After this service is live, copy its URL into the Vercel project's
 # API_BASE_URL environment variable so the static dashboard can reach it.
+#
+# IMPORTANT: on Render's free plan the filesystem is ephemeral, so admin edits
+# are lost on redeploy unless you attach a Render Disk and point DATA_DIR at
+# it (see README).
 
 services:
-  # ---------------------------------------------------------------- API ---
   - type: web
     name: smart-bus-api
     runtime: docker
@@ -28,20 +31,8 @@ services:
       # e.g. https://smart-bus.vercel.app,http://localhost:8000
       - key: ALLOWED_ORIGINS
         sync: false
-
-  # ---------------------------------------------------------- Streamlit ---
-  # Optional. The Vercel static dashboard covers the same ground and is much
-  # lighter; this exists if you want the Streamlit UI hosted too.
-  - type: web
-    name: smart-bus-dashboard
-    runtime: docker
-    dockerfilePath: ./Dockerfile.streamlit
-    dockerContext: .
-    plan: free
-    region: singapore
-    healthCheckPath: /_stcore/health
-    envVars:
-      - key: PORT
-        value: "8501"
-      - key: DATA_DIR
-        value: /app/data
+      # Bearer token for /api/admin/*. Generate with:
+      #   python -c "import secrets; print(secrets.token_urlsafe(32))"
+      # Leave unset to disable the admin API entirely.
+      - key: ADMIN_TOKEN
+        sync: false
