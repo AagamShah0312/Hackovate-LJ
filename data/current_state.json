@@ -1,0 +1,1 @@
+{  "buses": [    {"BusID": "B1", "RouteID": "R1", "Latitude": 12.9716, "Longitude": 77.5946, "Speed": 30},    {"BusID": "B2", "RouteID": "R1", "Latitude": 12.9352, "Longitude": 77.6245, "Speed": 28},    {"BusID": "B3", "RouteID": "R2", "Latitude": 12.9260, "Longitude": 77.6762, "Speed": 35}  ]} 
